@@ -93,19 +93,18 @@ def _run_checkpoint_phase(action: Callable[[], None]) -> Exception | None:
 
     # A failed collective must propagate without cleaning up files that peers may still be writing.
     errors = [None] * dist.get_world_size()
+    local_write_error = isinstance(local_error, (*_WRITE_ERRORS, CheckpointWriteError))
     dist.all_gather_object(
         errors,
-        (
-            (isinstance(local_error, _WRITE_ERRORS), f"{type(local_error).__name__}: {local_error}")
-            if local_error is not None
-            else None
-        ),
+        (local_write_error, f"{type(local_error).__name__}: {local_error}") if local_error is not None else None,
         group=get_gloo_group(),
     )
-    if local_error is not None:
+    # A local disk error cannot be recovered if a peer failed for another reason.
+    write_errors_only = all(error[0] for error in errors if error is not None)
+    if local_error is not None and (write_errors_only or not local_write_error):
         return local_error
     if any(errors):
         failures = "; ".join(f"rank {rank}: {error[1]}" for rank, error in enumerate(errors) if error is not None)
-        error_type = CheckpointWriteError if all(error[0] for error in errors if error is not None) else RuntimeError
+        error_type = CheckpointWriteError if write_errors_only else RuntimeError
         return error_type(f"Checkpoint write failed: {failures}")
     return None

@@ -91,6 +91,24 @@ def _check_local_prepare_failure(rank, root):
                 write_checkpoint_dir(root / "marked", write_shards, completion_marker=".complete")
         dist.barrier()
         assert not (root / "marked").exists()
+
+        def fail_shard(directory):
+            if rank == 0:
+                raise OSError("disk full")
+            raise RuntimeError("invalid shard")
+
+        with pytest.raises(RuntimeError, match="invalid shard") as caught:
+            write_checkpoint_dir(root / "mixed", fail_shard, completion_marker=".complete")
+        assert not isinstance(caught.value, io.CheckpointWriteError)
+
+        def fail_write(directory):
+            if rank == 0:
+                raise io.CheckpointWriteError("metadata write failed")
+            raise OSError("disk full")
+
+        with pytest.raises(io.CheckpointWriteError):
+            write_checkpoint_dir(root / "writes", fail_write, completion_marker=".complete")
+
         write_checkpoint_dir(root / "retry", write_shards, completion_marker=".complete")
         assert (root / "retry/.complete").is_file()
     finally:
